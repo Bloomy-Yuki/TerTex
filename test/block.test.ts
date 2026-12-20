@@ -1,4 +1,6 @@
 import { afterEach, beforeAll, describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import * as core from "@opentui/core"
 import {
   CodeRenderable,
   ImageRenderable,
@@ -11,7 +13,7 @@ import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } f
 import {
   copyText,
   createMathBlockRenderer,
-  FormulaImage,
+  formulaImageClass,
   graphicsAvailable,
   mix,
   selectionTouches,
@@ -45,7 +47,7 @@ async function show(
   // The pixel size normally comes from the terminal's answer to CSI 14 t.
   if (resolution) (renderer as unknown as { _resolution: unknown })._resolution = resolution
   backgroundCalls = 0
-  const math = createMathBlockRenderer(renderer, {
+  const math = createMathBlockRenderer(core, renderer, {
     color: () => "#ffffff",
     background: () => {
       backgroundCalls++
@@ -73,7 +75,7 @@ describe("display math", () => {
     const { renderer, markdown } = await show("Before\n\n$$\n\\hat N = \\frac{Mn}{m}\n$$\n\nAfter\n", {
       kitty_graphics: true,
     })
-    expect(graphicsAvailable(renderer, "auto")).toBe(true)
+    expect(graphicsAvailable(core, renderer, "auto")).toBe(true)
     const images = find(markdown, ImageRenderable)
     expect(images).toHaveLength(1)
     await images[0]!.loadPromise
@@ -87,7 +89,7 @@ describe("display math", () => {
       width: 800,
       height: 600,
     })
-    expect(graphicsAvailable(renderer, "auto")).toBe(true)
+    expect(graphicsAvailable(core, renderer, "auto")).toBe(true)
     const images = find(markdown, ImageRenderable)
     expect(images).toHaveLength(1)
     await images[0]!.loadPromise
@@ -103,7 +105,7 @@ describe("display math", () => {
   test("Sixel without a pixel size is not enough", async () => {
     setup = await createTestRenderer({ width: 80, height: 30 })
     setRendererCapabilities(setup.renderer, { sixel: true, kitty_graphics: false })
-    expect(graphicsAvailable(setup.renderer, "auto")).toBe(false)
+    expect(graphicsAvailable(core, setup.renderer, "auto")).toBe(false)
   })
 
   test("```latex fences are typeset too", async () => {
@@ -125,11 +127,26 @@ describe("display math", () => {
   test("terminals without graphics are detected", async () => {
     setup = await createTestRenderer({ width: 80, height: 30 })
     setRendererCapabilities(setup.renderer, { kitty_graphics: false, sixel: false })
-    expect(graphicsAvailable(setup.renderer, "auto")).toBe(false)
+    expect(graphicsAvailable(core, setup.renderer, "auto")).toBe(false)
   })
 })
 
 describe("copying", () => {
+  test("block.ts takes OpenTUI's classes from the plugin and imports only types itself", () => {
+    // OpenCode gives its OpenTUI to the entry file only. A class from TerTex's own copy gets renderable numbers that
+    // clash with OpenCode's, and clicks on a formula then land on one of OpenCode's boxes.
+    const source = readFileSync(new URL("../src/block.ts", import.meta.url), "utf8")
+    const imports = [...source.matchAll(/^import\s+(type\s+)?[^;]*?from\s+"@opentui\/core"/gms)]
+    expect(imports.length).toBeGreaterThan(0)
+    for (const match of imports) expect(match[1]).toBe("type ")
+  })
+
+  test("formulas are built on the ImageRenderable they are given", async () => {
+    const { markdown } = await show("$$\nx\n$$\n", { kitty_graphics: true })
+    const [image] = find(markdown, formulaImageClass(core))
+    expect(image).toBeInstanceOf(ImageRenderable)
+  })
+
   const box = { x: 10, y: 5, width: 8, height: 3 }
 
   test("a selection touches the formula's cells in reading order", () => {
@@ -169,7 +186,7 @@ describe("copying", () => {
     const { renderer, markdown, setup } = await show("Before\n\n$$\n\\hat N = \\frac{Mn}{m}\n$$\n\nAfter\n", {
       kitty_graphics: true,
     })
-    const [image] = find(markdown, FormulaImage)
+    const [image] = find(markdown, formulaImageClass(core))
     expect(image).toBeDefined()
     await image!.loadPromise
     const plain = image!.source
@@ -190,7 +207,7 @@ describe("copying", () => {
 
   test("double-clicking a formula selects all of it", async () => {
     const { renderer, markdown, setup } = await show("$$\nE = mc^2\n$$\n", { kitty_graphics: true })
-    const [image] = find(markdown, FormulaImage)
+    const [image] = find(markdown, formulaImageClass(core))
     await setup.mockMouse.doubleClick(image!.x + 1, image!.y)
     expect(renderer.getSelection()?.getSelectedText()).toContain("E = mc^2")
   })

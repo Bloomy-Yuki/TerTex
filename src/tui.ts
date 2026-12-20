@@ -5,13 +5,17 @@
 import { Plugin } from "@opencode/plugin/tui"
 import {
   CliRenderEvents,
+  ImageRenderable,
   parseColor,
   resolveImageRenderProtocol,
   type ColorInput,
   type TerminalColors,
 } from "@opentui/core"
-import { cellSize, createMathBlockRenderer, graphicsAvailable, mix, type Protocol } from "./block"
+import { cellSize, createMathBlockRenderer, graphicsAvailable, mix, type OpenTUI, type Protocol } from "./block"
 import { initRasterizer } from "./render"
+
+/** OpenCode's OpenTUI, which it gives this entry file only; `block.ts` must build on these classes. */
+const core: OpenTUI = { ImageRenderable, resolveImageRenderProtocol }
 
 /** Languages whose blocks TerTex draws. Display math arrives as `math`; OpenCode files ```tex fences under `latex`. */
 const LANGUAGES = ["math", "latex"]
@@ -43,7 +47,7 @@ export default Plugin.define({
 
     const color = () => hex(context.theme.text.base, palette) ?? "#d0d0d0"
     const background = () => hex(context.theme.background.base, palette, "background")
-    const render = createMathBlockRenderer(renderer, {
+    const render = createMathBlockRenderer(core, renderer, {
       color,
       background,
       // A selected formula sits on a tint of the text colour, like selected text.
@@ -56,7 +60,7 @@ export default Plugin.define({
     // unreadable, so TerTex steps aside and OpenCode's Unicode renderer takes over again.
     let registrations: Array<() => void> = []
     const sync = () => {
-      const on = options.always || graphicsAvailable(renderer, options.protocol)
+      const on = options.always || graphicsAvailable(core, renderer, options.protocol)
       if (on && registrations.length === 0) {
         for (const language of LANGUAGES) {
           try {

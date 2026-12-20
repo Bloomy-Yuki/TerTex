@@ -118,7 +118,13 @@ bun test           # renderer and OpenTUI integration tests
 npx tsc --noEmit   # typecheck
 ```
 
-OpenCode watches local plugin folders, so edits reload in a running TUI.
+OpenCode watches local plugin folders, but a running TUI keeps the modules that `tui.ts` imports (`block.ts`,
+`render.ts`) cached. After editing those, quit and restart `opencode`.
+
+OpenCode gives its own OpenTUI only to the entry file, `tui.ts`. In `block.ts`, the same import resolves to TerTex's
+`node_modules` copy, which numbers renderables separately, so OpenCode's mouse hit test can't find them. `block.ts`
+therefore imports only types from `@opentui/core` and gets `ImageRenderable` and `resolveImageRenderProtocol` from
+`tui.ts`. A test checks this.
 
 ## License
 

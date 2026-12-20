@@ -1,16 +1,25 @@
 /**
  * The Markdown code-block renderer, separate from the plugin so it can be tested against a bare OpenTUI renderer.
+ *
+ * This file imports only types from `@opentui/core`. The classes come in as `core` from the plugin's entry file.
  */
-import {
-  ImageRenderable,
-  resolveImageRenderProtocol,
-  type CliRenderer,
-  type ImageRenderableOptions,
-  type MarkdownCodeBlockRenderer,
-  type RenderContext,
-  type Selection,
+import type * as Core from "@opentui/core"
+import type {
+  CliRenderer,
+  ImageRenderableOptions,
+  MarkdownCodeBlockRenderer,
+  RenderContext,
+  Selection,
 } from "@opentui/core"
 import { renderFormula, TexError, type CellSize } from "./render"
+
+/**
+ * The parts of OpenTUI that TerTex uses at runtime. They must be OpenCode's own copy, which OpenCode gives the
+ * plugin's entry file (`tui.ts`); the same import here resolved to TerTex's `node_modules` copy instead. A second copy
+ * numbers its renderables separately, so OpenCode's mouse hit test took a formula for one of its own boxes: clicks
+ * on a formula went to that box and a formula could not start a selection.
+ */
+export type OpenTUI = Pick<typeof Core, "ImageRenderable" | "resolveImageRenderProtocol">
 
 export type Protocol = "auto" | "kitty" | "sixel"
 
@@ -39,8 +48,8 @@ export function cellSize(renderer: CliRenderer): { cell: CellSize; density: numb
 }
 
 /** Whether the terminal can show images with `protocol`, rather than as Unicode quadrant blocks. */
-export function graphicsAvailable(renderer: CliRenderer, protocol: Protocol): boolean {
-  return resolveImageRenderProtocol(protocol, renderer.capabilities, renderer.resolution !== null) !== "blocks"
+export function graphicsAvailable(core: OpenTUI, renderer: CliRenderer, protocol: Protocol): boolean {
+  return core.resolveImageRenderProtocol(protocol, renderer.capabilities, renderer.resolution !== null) !== "blocks"
 }
 
 /** `amount` of `#rrggbb` colour `a` over `b`. */
@@ -120,61 +129,83 @@ export type FormulaImageOptions = ImageRenderableOptions & {
   onSelect?: (selected: boolean) => void
 }
 
-/**
- * A typeset formula. It takes part in mouse selection as a whole and copies as its TeX, so dragging across it, or
- * double-clicking it, puts `$$…$$` source on the clipboard instead of nothing.
- */
-export class FormulaImage extends ImageRenderable {
-  readonly tex: string
-  private selected = false
-  private readonly onSelect?: (selected: boolean) => void
+function defineFormulaImage(Base: typeof Core.ImageRenderable) {
+  /**
+   * A typeset formula. It takes part in mouse selection as a whole and copies as its TeX, so dragging across it, or
+   * double-clicking it, puts `$$…$$` source on the clipboard instead of nothing.
+   */
+  return class FormulaImage extends Base {
+    readonly tex: string
+    #selected = false
+    readonly #onSelect?: (selected: boolean) => void
 
-  constructor(ctx: RenderContext, options: FormulaImageOptions) {
-    const { tex, onSelect, ...image } = options
-    super(ctx, image)
-    this.tex = tex
-    this.onSelect = onSelect
-    this.selectable = true
-  }
-
-  override shouldStartSelection(x: number, y: number): boolean {
-    return this.selectable && x >= this.x && x < this.x + this.width && y >= this.y && y < this.y + this.height
-  }
-
-  override onSelectionChanged(selection: Selection | null): boolean {
-    const selected =
-      !!selection?.isActive &&
-      selectionTouches(selection.anchor, selection.focus, {
-        x: this.x,
-        y: this.y,
-        width: this.width,
-        height: this.height,
-      })
-    if (selected !== this.selected) {
-      this.selected = selected
-      this.onSelect?.(selected)
-      this.requestRender()
+    constructor(ctx: RenderContext, options: FormulaImageOptions) {
+      const { tex, onSelect, ...image } = options
+      super(ctx, image)
+      this.tex = tex
+      this.#onSelect = onSelect
+      this.selectable = true
     }
-    return selected
-  }
 
-  override hasSelection(): boolean {
-    return this.selected
-  }
+    override shouldStartSelection(x: number, y: number): boolean {
+      return this.selectable && x >= this.x && x < this.x + this.width && y >= this.y && y < this.y + this.height
+    }
 
-  override getSelectedText(): string {
-    return this.selected ? copyText(this.tex, this.height) : ""
+    override onSelectionChanged(selection: Selection | null): boolean {
+      const selected =
+        !!selection?.isActive &&
+        selectionTouches(selection.anchor, selection.focus, {
+          x: this.x,
+          y: this.y,
+          width: this.width,
+          height: this.height,
+        })
+      if (selected !== this.#selected) {
+        this.#selected = selected
+        this.#onSelect?.(selected)
+        this.requestRender()
+      }
+      return selected
+    }
+
+    override hasSelection(): boolean {
+      return this.#selected
+    }
+
+    override getSelectedText(): string {
+      return this.#selected ? copyText(this.tex, this.height) : ""
+    }
   }
 }
 
-export function createMathBlockRenderer(renderer: CliRenderer, options: BlockOptions): MarkdownCodeBlockRenderer {
+export type FormulaImageClass = ReturnType<typeof defineFormulaImage>
+export type FormulaImage = InstanceType<FormulaImageClass>
+
+const formulaClasses = new WeakMap<typeof Core.ImageRenderable, FormulaImageClass>()
+
+/** The formula renderable built on `core`'s `ImageRenderable`, one class per OpenTUI copy. */
+export function formulaImageClass(core: OpenTUI): FormulaImageClass {
+  let FormulaImage = formulaClasses.get(core.ImageRenderable)
+  if (!FormulaImage) {
+    FormulaImage = defineFormulaImage(core.ImageRenderable)
+    formulaClasses.set(core.ImageRenderable, FormulaImage)
+  }
+  return FormulaImage
+}
+
+export function createMathBlockRenderer(
+  core: OpenTUI,
+  renderer: CliRenderer,
+  options: BlockOptions,
+): MarkdownCodeBlockRenderer {
+  const FormulaImage = formulaImageClass(core)
   return (block, node) => {
     // `session.markdown: source` shows every Markdown marker; show the TeX too.
     if (!node.conceal) return node.defaultRender()
     // Typeset once the closing delimiter arrives; until then the source streams in as usual.
     if (!block.closed) return node.defaultRender()
     const sixel =
-      resolveImageRenderProtocol(options.protocol, renderer.capabilities, renderer.resolution !== null) === "sixel"
+      core.resolveImageRenderProtocol(options.protocol, renderer.capabilities, renderer.resolution !== null) === "sixel"
     const base = {
       color: options.color(),
       scale: options.scale,
