@@ -1,0 +1,47 @@
+{
+  "name": "tertex",
+  "version": "0.1.0",
+  "description": "OpenCode plugin: typeset LaTeX display math with MathJax in the terminal (Kitty graphics / Sixel)",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./src/tui.ts"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@resvg/resvg-wasm": "2.6.2",
+    "mathjax-full": "3.2.2"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": ">=2.5.0",
+    "@opentui/core": ">=0.9.13"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "^2.6.3",
+    "@opentui/core": "^0.9.18",
+    "@types/bun": "^1.5.0",
+    "typescript": "^5.9.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Bloomy-Yuki/TerTex.git"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "latex",
+    "mathjax",
+    "kitty-graphics",
+    "sixel",
+    "terminal"
+  ]
+}
