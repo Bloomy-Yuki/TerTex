@@ -23,6 +23,11 @@ export type FormulaOptions = {
   scale: number
   /** Supersampling factor for the PNG, for when the terminal's pixel size is a guess. */
   density: number
+  /**
+   * Opaque background as `#rrggbb`. Sixel has no partial transparency, so antialiased edges on a transparent
+   * background turn jagged; painting the terminal's background colour keeps them smooth.
+   */
+  background?: string
 }
 
 export type Formula = {
@@ -241,7 +246,7 @@ export function layout(width: number, height: number, cell: CellSize, scale: num
 }
 
 /** Places MathJax's SVG left-aligned and vertically centred on a canvas of whole cells, in the given colour. */
-export function frame(svg: string, box: Layout, color: string): string {
+export function frame(svg: string, box: Layout, color: string, background?: string): string {
   const inner = svg
     .replace(/^<svg\b/, `<svg x="0" y="${box.top.toFixed(2)}"`)
     .replace(/\swidth="[^"]*"/, ` width="${box.formulaWidth.toFixed(2)}"`)
@@ -251,6 +256,7 @@ export function frame(svg: string, box: Layout, color: string): string {
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" ` +
     `width="${box.width}" height="${box.height}" viewBox="0 0 ${box.width} ${box.height}" color="${color}">` +
+    (background ? `<rect width="${box.width}" height="${box.height}" fill="${background}"/>` : "") +
     `${inner}</svg>`
   )
 }
@@ -276,7 +282,10 @@ export function renderFormula(tex: string, options: FormulaOptions): Formula {
   }
   const svg = texToSvg(tex, true)
   const box = layout(svg.width, svg.height, options.cell, options.scale)
-  const png = svgToPng(frame(svg.svg, box, options.color), Math.round(box.width * options.density))
+  const png = svgToPng(
+    frame(svg.svg, box, options.color, options.background),
+    Math.round(box.width * options.density),
+  )
   const formula = { png, columns: box.columns, rows: box.rows }
   cache.set(key, formula)
   if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value!)

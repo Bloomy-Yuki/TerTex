@@ -25,11 +25,28 @@ function find<T>(node: Renderable, type: abstract new (...args: any[]) => T): T[
   return found
 }
 
-async function show(content: string, capabilities: Parameters<typeof setRendererCapabilities>[1]) {
+let backgroundCalls = 0
+
+async function show(
+  content: string,
+  capabilities: Parameters<typeof setRendererCapabilities>[1],
+  resolution?: { width: number; height: number },
+) {
   setup = await createTestRenderer({ width: 80, height: 30 })
   const { renderer } = setup
   setRendererCapabilities(renderer, capabilities)
-  const math = createMathBlockRenderer(renderer, { color: () => "#ffffff", scale: 1, protocol: "auto" })
+  // The pixel size normally comes from the terminal's answer to CSI 14 t.
+  if (resolution) (renderer as unknown as { _resolution: unknown })._resolution = resolution
+  backgroundCalls = 0
+  const math = createMathBlockRenderer(renderer, {
+    color: () => "#ffffff",
+    background: () => {
+      backgroundCalls++
+      return "#101010"
+    },
+    scale: 1,
+    protocol: "auto",
+  })
   const markdown = new MarkdownRenderable(renderer, {
     content,
     syntaxStyle: SyntaxStyle.fromStyles({ default: {} }, renderer.nativeScene),
@@ -55,6 +72,30 @@ describe("display math", () => {
     expect(images[0]!.loadError).toBeNull()
     expect(images[0]!.effectiveProtocol).toBe("kitty")
     expect(images[0]!.width).toBeGreaterThan(3)
+  })
+
+  test("becomes an opaque Sixel image in a Sixel terminal (xterm.js with the image add-on)", async () => {
+    const { renderer, markdown } = await show("$$\n\\sum_{i=1}^n i = \\frac{n(n+1)}{2}\n$$\n", { sixel: true }, {
+      width: 800,
+      height: 600,
+    })
+    expect(graphicsAvailable(renderer, "auto")).toBe(true)
+    const images = find(markdown, ImageRenderable)
+    expect(images).toHaveLength(1)
+    await images[0]!.loadPromise
+    expect(images[0]!.effectiveProtocol).toBe("sixel")
+    expect(backgroundCalls).toBe(1)
+  })
+
+  test("Kitty images keep a transparent background", async () => {
+    await show("$$\nx^2\n$$\n", { kitty_graphics: true })
+    expect(backgroundCalls).toBe(0)
+  })
+
+  test("Sixel without a pixel size is not enough", async () => {
+    setup = await createTestRenderer({ width: 80, height: 30 })
+    setRendererCapabilities(setup.renderer, { sixel: true, kitty_graphics: false })
+    expect(graphicsAvailable(setup.renderer, "auto")).toBe(false)
   })
 
   test("```latex fences are typeset too", async () => {

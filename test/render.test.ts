@@ -76,6 +76,15 @@ describe("frame", () => {
   })
 })
 
+describe("background", () => {
+  test("paints an opaque background when asked", () => {
+    const svg = texToSvg("x")
+    const box = layout(svg.width, svg.height, { width: 10, height: 20 }, 1)
+    expect(frame(svg.svg, box, "#ffffff", "#101010")).toContain('fill="#101010"')
+    expect(frame(svg.svg, box, "#ffffff")).not.toContain("<rect")
+  })
+})
+
 describe("renderFormula", () => {
   test("returns a PNG that exactly covers its cells", () => {
     const formula = renderFormula("\\sum_{i=1}^n x_i", options)

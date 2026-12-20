@@ -42,7 +42,8 @@ export default Plugin.define({
       .catch(() => {})
 
     const render = createMathBlockRenderer(renderer, {
-      color: () => hex(context.theme.text.base, palette),
+      color: () => hex(context.theme.text.base, palette) ?? "#d0d0d0",
+      background: () => hex(context.theme.background.base, palette, "background"),
       scale: options.scale,
       protocol: options.protocol,
     })
@@ -117,12 +118,18 @@ function readOptions(raw: Readonly<Record<string, unknown>>) {
 
 /**
  * Turns a theme colour into `#rrggbb`. The `system` theme uses the terminal's own colours ("default foreground",
- * palette slots), which only the terminal knows; those come from its palette, or a light grey until it answers.
+ * palette slots), which only the terminal knows; those come from its palette, undefined until it answers.
  */
-function hex(color: ColorInput, palette: TerminalColors | undefined): string {
+function hex(
+  color: ColorInput,
+  palette: TerminalColors | undefined,
+  role: "foreground" | "background" = "foreground",
+): string | undefined {
   const rgba = parseColor(color)
-  if (rgba.intent === "default") return palette?.defaultForeground ?? "#d0d0d0"
-  if (rgba.intent === "indexed") return palette?.palette[rgba.slot] ?? "#d0d0d0"
+  if (rgba.intent === "default") {
+    return (role === "foreground" ? palette?.defaultForeground : palette?.defaultBackground) ?? undefined
+  }
+  if (rgba.intent === "indexed") return palette?.palette[rgba.slot] ?? undefined
   const [r, g, b] = rgba.toInts()
   return `#${[r, g, b].map((value) => value.toString(16).padStart(2, "0")).join("")}`
 }

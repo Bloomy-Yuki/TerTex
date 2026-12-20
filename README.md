@@ -26,11 +26,19 @@ while it streams in and becomes an image once its closing `$$` arrives. TeX that
 - OpenCode 2.5 or later (the V2 TUI).
 - A terminal with the Kitty graphics protocol or Sixel:
   - Kitty graphics: [Ghostty](https://ghostty.org), [Kitty](https://sw.kovidgoyal.net/kitty/), [WezTerm](https://wezfurlong.org/wezterm/)
-  - Sixel (less tested): WezTerm, foot, iTerm2, mlterm, Windows Terminal 1.22+
+  - Sixel (less tested): WezTerm, foot, iTerm2, mlterm, Windows Terminal 1.22+, and Obsidian with
+    [Terminal-Tertex](https://github.com/Bloomy-Yuki/Terminal-Tertex)
 
 In other terminals TerTex steps aside and OpenCode's Unicode renderer stays in charge. Those include Terminal.app,
-xterm.js terminals without an image add-on (VS Code, Obsidian's Terminal plugin) and tmux, where OpenTUI can't place
-Kitty images. So the plugin is safe to keep installed everywhere.
+xterm.js terminals without an image add-on (VS Code, Obsidian's stock Terminal plugin) and tmux, where OpenTUI can't
+place Kitty images. So the plugin is safe to keep installed everywhere.
+
+### Inside Obsidian
+
+Obsidian's Terminal plugin is built on xterm.js, which shows no images until its image add-on is loaded.
+[Terminal-Tertex](https://github.com/Bloomy-Yuki/Terminal-Tertex) is a fork that loads it. It installs as a
+separate plugin (`.obsidian/plugins/terminal-tertex/`); enable it instead of Terminal. OpenCode then detects Sixel,
+and TerTex draws formulas on the terminal's background colour, because Sixel has no partial transparency.
 
 ## Install
 

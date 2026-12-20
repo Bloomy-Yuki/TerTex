@@ -14,6 +14,8 @@ export type Protocol = "auto" | "kitty" | "sixel"
 export type BlockOptions = {
   /** Formula colour as `#rrggbb`, read for every block so theme changes apply. */
   color: () => string
+  /** Background as `#rrggbb` for Sixel images, which have no partial transparency; undefined when unknown. */
+  background: () => string | undefined
   scale: number
   protocol: Protocol
 }
@@ -42,9 +44,16 @@ export function createMathBlockRenderer(renderer: CliRenderer, options: BlockOpt
     if (!node.conceal) return node.defaultRender()
     // Typeset once the closing delimiter arrives; until then the source streams in as usual.
     if (!block.closed) return node.defaultRender()
+    const sixel =
+      resolveImageRenderProtocol(options.protocol, renderer.capabilities, renderer.resolution !== null) === "sixel"
     let formula
     try {
-      formula = renderFormula(block.text, { color: options.color(), scale: options.scale, ...cellSize(renderer) })
+      formula = renderFormula(block.text, {
+        color: options.color(),
+        scale: options.scale,
+        ...cellSize(renderer),
+        ...(sixel ? { background: options.background() } : {}),
+      })
     } catch (error) {
       if (!(error instanceof TexError)) console.error("[tertex]", error)
       return node.defaultRender()
