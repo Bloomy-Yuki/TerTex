@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test"
-import { frame, initRasterizer, layout, renderFormula, texToSvg, TexError } from "../src/render"
+import { Resvg } from "@resvg/resvg-wasm"
+import { frame, initRasterizer, layout, renderFormula, styleTableLines, texToSvg, TexError } from "../src/render"
 
 const PNG = [0x89, 0x50, 0x4e, 0x47]
 const options = { color: "#e0e0e0", cell: { width: 16, height: 34 }, scale: 1, density: 1 }
@@ -99,5 +100,52 @@ describe("renderFormula", () => {
 
   test("caches identical requests", () => {
     expect(renderFormula("e^{i\\pi}", options)).toBe(renderFormula("e^{i\\pi}", options))
+  })
+})
+
+/** Share of the formula's pixels that get any ink, on a transparent background. */
+function inkShare(tex: string): number {
+  const svg = texToSvg(tex)
+  const box = layout(svg.width, svg.height, options.cell, 1)
+  const resvg = new Resvg(frame(svg.svg, box, "#ffffff"))
+  const image = resvg.render()
+  const pixels = image.pixels
+  let ink = 0
+  for (let i = 3; i < pixels.length; i += 4) if (pixels[i]! > 0) ink++
+  image.free()
+  resvg.free()
+  return ink / (pixels.length / 4)
+}
+
+describe("tables", () => {
+  const ruled = "\\begin{array}{|c|c|} \\hline a & b \\\\ \\hline c & d \\\\ \\hline \\end{array}"
+  const plain = "\\begin{array}{cc} a & b \\\\ c & d \\end{array}"
+
+  test("frames and rules get MathJax's stylesheet rules as attributes", () => {
+    const svg = texToSvg(ruled).svg
+    const frames = svg.match(/<rect[^>]*data-frame[^>]*>/g) ?? []
+    const lines = svg.match(/<line[^>]*data-line[^>]*>/g) ?? []
+    expect(frames.length).toBe(1)
+    expect(lines.length).toBeGreaterThan(0)
+    for (const element of [...frames, ...lines]) {
+      expect(element).toContain('fill="none"')
+      expect(element).toContain('stroke-width="70"')
+    }
+  })
+
+  test("dashed rules and custom thicknesses become SVG", () => {
+    expect(styleTableLines('<line data-line="h" class="mjx-dashed" x1="0"></line>')).toBe(
+      '<line data-line="h" class="mjx-dashed" x1="0" fill="none" stroke-width="70" stroke-dasharray="140"></line>',
+    )
+    expect(
+      styleTableLines('<rect data-frame="true" class="mjx-dotted" stroke-thickness="0.1" stroke-dasharray="0,0.2"/>'),
+    ).toBe('<rect data-frame="true" class="mjx-dotted" fill="none" stroke-width="100" stroke-linecap="round" stroke-dasharray="0,200"/>')
+  })
+
+  test("a framed table is lines and letters, not a filled block", () => {
+    const withRules = inkShare(ruled)
+    expect(withRules).toBeLessThan(0.5)
+    // The rules themselves are drawn.
+    expect(withRules).toBeGreaterThan(inkShare(plain) * 1.5)
   })
 })

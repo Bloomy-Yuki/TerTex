@@ -84,10 +84,35 @@ export type Svg = {
 }
 
 /** Typesets TeX with MathJax. Throws `TexError` for TeX that does not parse. */
+/** Width of table rules and frames in thousandths of an em, as in MathJax's stylesheet. */
+const TABLE_LINE = 70
+
+/**
+ * Applies MathJax's stylesheet rules for table rules and frames (`|` columns, `\hline`, `\begin{array}`). MathJax's
+ * SVG output leaves them to CSS, which resvg doesn't have. Without it, a frame `<rect>` inherits the formula's fill
+ * and becomes a solid block over the table, and rules inherit `stroke-width="0"` and vanish. A thickness other than
+ * the default arrives as `stroke-thickness`, in em, which is not an SVG attribute.
+ */
+export function styleTableLines(svg: string): string {
+  return svg.replace(
+    /<(line|rect)(\s[^>]*?\bdata-(?:line|frame)="[^"]*"[^>]*?)(\/?)>/g,
+    (_, tag: string, attributes: string, close: string) => {
+      const style = /\bclass="mjx-(dashed|dotted)"/.exec(attributes)?.[1] ?? "solid"
+      const thickness = /\bstroke-thickness="([\d.]+)"/.exec(attributes)
+      const width = thickness ? Number(thickness[1]) * 1000 : TABLE_LINE
+      let added = ` fill="none" stroke-width="${width}"`
+      if (style === "dashed") added += ` stroke-dasharray="${2 * width}"`
+      if (style === "dotted") added += ` stroke-linecap="round" stroke-dasharray="0,${2 * width}"`
+      const kept = attributes.replace(/\s(?:fill|stroke-width|stroke-thickness|stroke-dasharray|stroke-linecap)="[^"]*"/g, "")
+      return `<${tag}${kept}${added}${close}>`
+    },
+  )
+}
+
 export function texToSvg(tex: string, display = true): Svg {
   const source = tex.trim()
   if (!source) throw new TexError("Empty formula")
-  const svg = mathjaxConverter()(source, display)
+  const svg = styleTableLines(mathjaxConverter()(source, display))
   if (svg.includes("<merror") || svg.includes('data-mml-node="merror"')) throw new TexError("MathJax error")
   const viewBox = /viewBox="([-\d.]+) ([-\d.]+) ([\d.]+) ([\d.]+)"/.exec(svg)
   if (!viewBox) throw new TexError("MathJax returned no viewBox")
