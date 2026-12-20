@@ -10,7 +10,7 @@ import {
   type ColorInput,
   type TerminalColors,
 } from "@opentui/core"
-import { cellSize, createMathBlockRenderer, graphicsAvailable, type Protocol } from "./block"
+import { cellSize, createMathBlockRenderer, graphicsAvailable, mix, type Protocol } from "./block"
 import { initRasterizer } from "./render"
 
 /** Languages whose blocks TerTex draws. Display math arrives as `math`; OpenCode files ```tex fences under `latex`. */
@@ -41,9 +41,13 @@ export default Plugin.define({
       })
       .catch(() => {})
 
+    const color = () => hex(context.theme.text.base, palette) ?? "#d0d0d0"
+    const background = () => hex(context.theme.background.base, palette, "background")
     const render = createMathBlockRenderer(renderer, {
-      color: () => hex(context.theme.text.base, palette) ?? "#d0d0d0",
-      background: () => hex(context.theme.background.base, palette, "background"),
+      color,
+      background,
+      // A selected formula sits on a tint of the text colour, like selected text.
+      highlight: () => mix(color(), background() ?? (context.themeMode === "light" ? "#ffffff" : "#000000"), 0.3),
       scale: options.scale,
       protocol: options.protocol,
     })

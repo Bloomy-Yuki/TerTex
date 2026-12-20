@@ -21,6 +21,13 @@ asks the model to put any formula with real structure in a display block and kee
 The formula is drawn in the theme's text colour at the terminal's font size, on whole cells. A block shows its source
 while it streams in and becomes an image once its closing `$$` arrives. TeX that doesn't parse stays as source.
 
+## Copying the TeX
+
+A formula copies as its source. Drag a mouse selection across it, or double-click it, and OpenCode's copy-on-select
+puts the TeX on the clipboard as `$$…$$` display math, in place among any text selected around it, ready to paste
+into Obsidian or a `.tex` file. A formula inside the selection is highlighted as a whole; it can't be copied in
+part. A formula only a row or two tall copies with the `$$` on the same lines as the TeX (`$$ x^2 $$`).
+
 ## Requirements
 
 - OpenCode 2.5 or later (the V2 TUI).
@@ -60,25 +67,30 @@ OpenCode picks up config changes live. Start `opencode` in a supported terminal 
 
 ## Options
 
-Use the object form to pass options:
+TerTex has two parts, and each reads its options from a different file. The entry in `opencode.jsonc` loads both
+parts, but its options reach only the server part. The terminal part takes its options from
+`~/.config/opencode/cli.json`. Add the same folder there in the object form:
 
-```jsonc
+```json
 {
   "plugins": [
     {
       "package": "/Users/you/TerTex",
-      "options": { "scale": 1.1, "hint": true }
+      "options": { "scale": 1.5 }
     }
   ]
 }
 ```
 
-| Option     | Default  | Meaning                                                                                  |
-| ---------- | -------- | ---------------------------------------------------------------------------------------- |
-| `scale`    | `1`      | Formula size relative to the terminal font (0–4)                                         |
-| `protocol` | `"auto"` | `"kitty"` or `"sixel"` to force an image protocol                                        |
-| `always`   | `false`  | Register even when the terminal reports no image support (formulas then use Unicode blocks) |
-| `hint`     | `true`   | Tell the model to use display blocks for structured math. `false` turns this off          |
+| Option     | File             | Default  | Meaning                                                                                     |
+| ---------- | ---------------- | -------- | ------------------------------------------------------------------------------------------- |
+| `scale`    | `cli.json`       | `1`      | Formula size relative to the terminal font (0–4)                                            |
+| `protocol` | `cli.json`       | `"auto"` | `"kitty"` or `"sixel"` to force an image protocol                                           |
+| `always`   | `cli.json`       | `false`  | Register even when the terminal reports no image support (formulas then use Unicode blocks) |
+| `hint`     | `opencode.jsonc` | `true`   | Tell the model to use display blocks for structured math. `false` turns this off             |
+
+For `hint`, use the object form in `opencode.jsonc`: `{ "package": "/Users/you/TerTex", "options": { "hint": false } }`.
+`/tertex` shows the scale the terminal part is using.
 
 ## How it works
 
@@ -91,6 +103,9 @@ Use the object form to pass options:
 - **Rendering** (`src/render.ts`): [MathJax 3](https://www.mathjax.org) (`mathjax-full`, all TeX packages) produces
   an SVG. [resvg](https://github.com/linebender/resvg) (WebAssembly) rasterises it to a PNG covering whole terminal
   cells. OpenTUI's `ImageRenderable` then sends the PNG. Results are cached.
+- **Copying** (`src/block.ts`): each formula is a `FormulaImage`, an `ImageRenderable` that joins OpenTUI's mouse
+  selection. When a selection reaches any of its cells it reports its TeX as selected text, no more lines than the
+  image has rows so that OpenTUI's row-by-row assembly keeps it in order, and redraws itself on a highlight.
 - Characters missing from MathJax's fonts (umlauts in `\text{}`, CJK, `\mathbb 1`) are drawn with system fonts
   (Times New Roman, STIX Two, Arial Unicode on macOS; DejaVu on Linux). resvg measures them, because MathJax can't
   measure text outside a browser.

@@ -8,7 +8,14 @@ import {
   type Renderable,
 } from "@opentui/core"
 import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } from "@opentui/core/testing"
-import { createMathBlockRenderer, graphicsAvailable } from "../src/block"
+import {
+  copyText,
+  createMathBlockRenderer,
+  FormulaImage,
+  graphicsAvailable,
+  mix,
+  selectionTouches,
+} from "../src/block"
 import { initRasterizer } from "../src/render"
 
 let setup: TestRendererSetup | undefined
@@ -44,6 +51,7 @@ async function show(
       backgroundCalls++
       return "#101010"
     },
+    highlight: () => "#404040",
     scale: 1,
     protocol: "auto",
   })
@@ -57,7 +65,7 @@ async function show(
   renderer.root.add(markdown)
   await setup.renderOnce()
   await setup.flush()
-  return { renderer, markdown }
+  return { renderer, markdown, setup }
 }
 
 describe("display math", () => {
@@ -118,5 +126,72 @@ describe("display math", () => {
     setup = await createTestRenderer({ width: 80, height: 30 })
     setRendererCapabilities(setup.renderer, { kitty_graphics: false, sixel: false })
     expect(graphicsAvailable(setup.renderer, "auto")).toBe(false)
+  })
+})
+
+describe("copying", () => {
+  const box = { x: 10, y: 5, width: 8, height: 3 }
+
+  test("a selection touches the formula's cells in reading order", () => {
+    // Inside, in either direction.
+    expect(selectionTouches({ x: 12, y: 6 }, { x: 12, y: 6 }, box)).toBe(true)
+    expect(selectionTouches({ x: 0, y: 9 }, { x: 0, y: 2 }, box)).toBe(true)
+    // Ends before the formula on its first row, or starts after it on its last.
+    expect(selectionTouches({ x: 0, y: 2 }, { x: 9, y: 5 }, box)).toBe(false)
+    expect(selectionTouches({ x: 18, y: 7 }, { x: 5, y: 9 }, box)).toBe(false)
+    // Rows above or below.
+    expect(selectionTouches({ x: 0, y: 0 }, { x: 70, y: 4 }, box)).toBe(false)
+    // Passes through a row of the formula from the left margin.
+    expect(selectionTouches({ x: 40, y: 5 }, { x: 0, y: 7 }, box)).toBe(true)
+  })
+
+  test("copies as $$ display math with the delimiters on their own lines when there is room", () => {
+    expect(copyText("\\frac{a}{b}", 3)).toBe("$$\n\\frac{a}{b}\n$$")
+    expect(copyText("a &= b \\\\\n\nc &= d", 5)).toBe("$$\na &= b \\\\\nc &= d\n$$")
+  })
+
+  test("never returns more lines than the image has rows", () => {
+    expect(copyText("x^2", 1)).toBe("$$ x^2 $$")
+    expect(copyText("a \\\\\nb", 2)).toBe("$$ a \\\\\nb $$")
+    const folded = copyText("a % note\nb\nc\nd\ne", 2)
+    expect(folded.split("\n")).toHaveLength(2)
+    expect(folded).toBe("$$ a b c\nd e $$")
+    // An escaped percent sign is TeX, not a comment.
+    expect(copyText("50\\% \\\\\nx", 1)).toBe("$$ 50\\% \\\\ x $$")
+  })
+
+  test("mixes colours", () => {
+    expect(mix("#ffffff", "#000000", 0.25)).toBe("#404040")
+    expect(mix("#102030", "#102030", 0.5)).toBe("#102030")
+  })
+
+  test("dragging across a formula copies its TeX between the text around it", async () => {
+    const { renderer, markdown, setup } = await show("Before\n\n$$\n\\hat N = \\frac{Mn}{m}\n$$\n\nAfter\n", {
+      kitty_graphics: true,
+    })
+    const [image] = find(markdown, FormulaImage)
+    expect(image).toBeDefined()
+    await image!.loadPromise
+    const plain = image!.source
+    await setup.mockMouse.drag(0, 0, 5, image!.y + image!.height + 1)
+    await setup.renderOnce()
+    const text = renderer.getSelection()?.getSelectedText() ?? ""
+    expect(text).toContain("Before")
+    expect(text).toContain("\\hat N = \\frac{Mn}{m}")
+    expect(text).toContain("$$")
+    expect(text.indexOf("Before")).toBeLessThan(text.indexOf("\\hat N"))
+    // Highlighted while selected, plain again once the selection is cleared.
+    expect(image!.hasSelection()).toBe(true)
+    expect(image!.source).not.toBe(plain)
+    renderer.clearSelection()
+    expect(image!.hasSelection()).toBe(false)
+    expect(image!.source).toBe(plain)
+  })
+
+  test("double-clicking a formula selects all of it", async () => {
+    const { renderer, markdown, setup } = await show("$$\nE = mc^2\n$$\n", { kitty_graphics: true })
+    const [image] = find(markdown, FormulaImage)
+    await setup.mockMouse.doubleClick(image!.x + 1, image!.y)
+    expect(renderer.getSelection()?.getSelectedText()).toContain("E = mc^2")
   })
 })

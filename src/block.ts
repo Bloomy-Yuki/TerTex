@@ -5,7 +5,10 @@ import {
   ImageRenderable,
   resolveImageRenderProtocol,
   type CliRenderer,
+  type ImageRenderableOptions,
   type MarkdownCodeBlockRenderer,
+  type RenderContext,
+  type Selection,
 } from "@opentui/core"
 import { renderFormula, TexError, type CellSize } from "./render"
 
@@ -16,6 +19,8 @@ export type BlockOptions = {
   color: () => string
   /** Background as `#rrggbb` for Sixel images, which have no partial transparency; undefined when unknown. */
   background: () => string | undefined
+  /** Background as `#rrggbb` for a formula inside the mouse selection; undefined draws no highlight. */
+  highlight: () => string | undefined
   scale: number
   protocol: Protocol
 }
@@ -38,6 +43,130 @@ export function graphicsAvailable(renderer: CliRenderer, protocol: Protocol): bo
   return resolveImageRenderProtocol(protocol, renderer.capabilities, renderer.resolution !== null) !== "blocks"
 }
 
+/** `amount` of `#rrggbb` colour `a` over `b`. */
+export function mix(a: string, b: string, amount: number): string {
+  const channels = (color: string) => [1, 3, 5].map((i) => Number.parseInt(color.slice(i, i + 2), 16))
+  const [x, y] = [channels(a), channels(b)]
+  return `#${x
+    .map((value, i) => Math.round(value * amount + y[i]! * (1 - amount)))
+    .map((value) => value.toString(16).padStart(2, "0"))
+    .join("")}`
+}
+
+type Point = { x: number; y: number }
+type Box = { x: number; y: number; width: number; height: number }
+
+/**
+ * Whether a mouse selection from `anchor` to `focus` reaches any cell of `box`. Selections run in reading order like
+ * text: the first row from the start column to the right edge, whole rows in between, the last row up to the end.
+ */
+export function selectionTouches(anchor: Point, focus: Point, box: Box): boolean {
+  if (box.width <= 0 || box.height <= 0) return false
+  const forward = anchor.y < focus.y || (anchor.y === focus.y && anchor.x <= focus.x)
+  const [start, end] = forward ? [anchor, focus] : [focus, anchor]
+  const top = Math.max(box.y, start.y)
+  const bottom = Math.min(box.y + box.height - 1, end.y)
+  const right = box.x + box.width - 1
+  for (let row = top; row <= bottom; row++) {
+    const from = row === start.y ? start.x : -Infinity
+    const to = row === end.y ? end.x : Infinity
+    if (from <= right && to >= box.x) return true
+  }
+  return false
+}
+
+/** Removes a TeX `%` comment, which would swallow whatever is joined onto its line. */
+function stripComment(line: string): string {
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === "\\") i++
+    else if (line[i] === "%") return line.slice(0, i).trimEnd()
+  }
+  return line
+}
+
+/**
+ * The TeX as `$$…$$` display math in at most `rows` lines. OpenTUI assembles copied text by screen row, so a formula
+ * must not return more lines than its image is tall, or its extra lines would merge with the rows below it.
+ */
+export function copyText(tex: string, rows: number): string {
+  const lines = tex.split("\n").map((line) => line.trimEnd()).filter((line) => line.trim() !== "")
+  if (lines.length === 0) return ""
+  const limit = Math.max(1, Math.floor(rows))
+  if (lines.length + 2 <= limit) return ["$$", ...lines, "$$"].join("\n")
+  // Too tall for the delimiters on lines of their own: put them beside the TeX and fold lines together if needed.
+  let body = lines.map(stripComment).filter((line) => line.trim() !== "")
+  if (body.length > limit) {
+    const size = Math.ceil(body.length / limit)
+    const folded: string[] = []
+    for (let i = 0; i < body.length; i += size) {
+      folded.push(
+        body
+          .slice(i, i + size)
+          .map((line, j) => (j === 0 ? line : line.trim()))
+          .join(" "),
+      )
+    }
+    body = folded
+  }
+  body[0] = `$$ ${body[0]!.trimStart()}`
+  body[body.length - 1] = `${body[body.length - 1]} $$`
+  return body.join("\n")
+}
+
+export type FormulaImageOptions = ImageRenderableOptions & {
+  /** The formula's TeX, without delimiters. */
+  tex: string
+  /** Called when the formula enters or leaves the mouse selection. */
+  onSelect?: (selected: boolean) => void
+}
+
+/**
+ * A typeset formula. It takes part in mouse selection as a whole and copies as its TeX, so dragging across it, or
+ * double-clicking it, puts `$$…$$` source on the clipboard instead of nothing.
+ */
+export class FormulaImage extends ImageRenderable {
+  readonly tex: string
+  private selected = false
+  private readonly onSelect?: (selected: boolean) => void
+
+  constructor(ctx: RenderContext, options: FormulaImageOptions) {
+    const { tex, onSelect, ...image } = options
+    super(ctx, image)
+    this.tex = tex
+    this.onSelect = onSelect
+    this.selectable = true
+  }
+
+  override shouldStartSelection(x: number, y: number): boolean {
+    return this.selectable && x >= this.x && x < this.x + this.width && y >= this.y && y < this.y + this.height
+  }
+
+  override onSelectionChanged(selection: Selection | null): boolean {
+    const selected =
+      !!selection?.isActive &&
+      selectionTouches(selection.anchor, selection.focus, {
+        x: this.x,
+        y: this.y,
+        width: this.width,
+        height: this.height,
+      })
+    if (selected !== this.selected) {
+      this.selected = selected
+      this.onSelect?.(selected)
+      this.requestRender()
+    }
+    return selected
+  }
+
+  override hasSelection(): boolean {
+    return this.selected
+  }
+
+  override getSelectedText(): string {
+    return this.selected ? copyText(this.tex, this.height) : ""
+  }
+}
+
 export function createMathBlockRenderer(renderer: CliRenderer, options: BlockOptions): MarkdownCodeBlockRenderer {
   return (block, node) => {
     // `session.markdown: source` shows every Markdown marker; show the TeX too.
@@ -46,20 +175,22 @@ export function createMathBlockRenderer(renderer: CliRenderer, options: BlockOpt
     if (!block.closed) return node.defaultRender()
     const sixel =
       resolveImageRenderProtocol(options.protocol, renderer.capabilities, renderer.resolution !== null) === "sixel"
+    const base = {
+      color: options.color(),
+      scale: options.scale,
+      ...cellSize(renderer),
+    }
     let formula
     try {
-      formula = renderFormula(block.text, {
-        color: options.color(),
-        scale: options.scale,
-        ...cellSize(renderer),
-        ...(sixel ? { background: options.background() } : {}),
-      })
+      formula = renderFormula(block.text, { ...base, ...(sixel ? { background: options.background() } : {}) })
     } catch (error) {
       if (!(error instanceof TexError)) console.error("[tertex]", error)
       return node.defaultRender()
     }
-    return new ImageRenderable(renderer, {
-      source: formula.png,
+    const plain = formula.png
+    const image: FormulaImage = new FormulaImage(renderer, {
+      tex: block.text,
+      source: plain,
       width: formula.columns,
       height: formula.rows,
       maxWidth: "100%",
@@ -67,6 +198,20 @@ export function createMathBlockRenderer(renderer: CliRenderer, options: BlockOpt
       marginTop: 1,
       fit: "fit",
       protocol: options.protocol,
+      onSelect(selected) {
+        const highlight = selected ? options.highlight() : undefined
+        if (!highlight) {
+          if (image.source !== plain) image.source = plain
+          return
+        }
+        try {
+          // Same TeX and cell size, so the same number of cells: only the background changes.
+          image.source = renderFormula(block.text, { ...base, background: highlight }).png
+        } catch (error) {
+          console.error("[tertex]", error)
+        }
+      },
     })
+    return image
   }
 }
