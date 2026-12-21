@@ -10,6 +10,9 @@ import { TeX } from "mathjax-full/js/input/tex.js"
 import { AllPackages } from "mathjax-full/js/input/tex/AllPackages.js"
 import { mathjax } from "mathjax-full/js/mathjax.js"
 import { SVG } from "mathjax-full/js/output/svg.js"
+import { GRAY_TOKEN } from "./tikz"
+
+export { GRAY_TOKEN }
 
 /** Size of one terminal cell in pixels. */
 export type CellSize = { width: number; height: number }
@@ -28,6 +31,11 @@ export type FormulaOptions = {
    * background turn jagged; painting the terminal's background colour keeps them smooth.
    */
   background?: string
+  /**
+   * The colour that white stands for, as `#rrggbb`: the theme's background. TikZ pictures are drawn for white paper;
+   * their greys become mixes of `color` (for black) and `paper` (for white). Defaults to white.
+   */
+  paper?: string
 }
 
 export type Formula = {
@@ -287,32 +295,61 @@ export function frame(svg: string, box: Layout, color: string, background?: stri
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Colours
+
+/** `amount` of `#rrggbb` colour `a` over `b`. */
+export function mix(a: string, b: string, amount: number): string {
+  const channels = (color: string) => [1, 3, 5].map((i) => Number.parseInt(color.slice(i, i + 2), 16))
+  const [x, y] = [channels(a), channels(b)]
+  return `#${x
+    .map((value, i) => Math.round(value * amount + y[i]! * (1 - amount)))
+    .map((value) => value.toString(16).padStart(2, "0"))
+    .join("")}`
+}
+
+/** Replaces grey placeholders with mixes of the text colour (black) and the paper colour (white). */
+export function paintGrays(svg: string, color: string, paper = "#ffffff"): string {
+  if (!svg.includes(GRAY_TOKEN)) return svg
+  return svg.replace(new RegExp(`${GRAY_TOKEN}(\\d+)`, "g"), (_, level: string) =>
+    mix(color, paper, 1 - Number(level) / 255),
+  )
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Cache
 
 const CACHE_LIMIT = 200
 const cache = new Map<string, Formula>()
 
 /**
+ * Lays out an SVG `width` × `height` em in size on whole terminal cells and rasterises it to PNG. Results are cached
+ * under `key` and the options; `make` runs on a miss. `initRasterizer()` must have finished.
+ */
+export function renderSvg(key: string, make: () => Svg, options: FormulaOptions): Formula {
+  const id = JSON.stringify([key, options])
+  const hit = cache.get(id)
+  if (hit) {
+    // Refresh its place in the LRU order.
+    cache.delete(id)
+    cache.set(id, hit)
+    return hit
+  }
+  const svg = make()
+  const box = layout(svg.width, svg.height, options.cell, options.scale)
+  const png = svgToPng(
+    frame(paintGrays(svg.svg, options.color, options.paper), box, options.color, options.background),
+    Math.round(box.width * options.density),
+  )
+  const formula = { png, columns: box.columns, rows: box.rows }
+  cache.set(id, formula)
+  if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value!)
+  return formula
+}
+
+/**
  * Typesets display math into a PNG that covers whole terminal cells. Results are cached. `initRasterizer()` must have
  * finished. Throws `TexError` for TeX that does not parse.
  */
 export function renderFormula(tex: string, options: FormulaOptions): Formula {
-  const key = JSON.stringify([tex, options])
-  const hit = cache.get(key)
-  if (hit) {
-    // Refresh its place in the LRU order.
-    cache.delete(key)
-    cache.set(key, hit)
-    return hit
-  }
-  const svg = texToSvg(tex, true)
-  const box = layout(svg.width, svg.height, options.cell, options.scale)
-  const png = svgToPng(
-    frame(svg.svg, box, options.color, options.background),
-    Math.round(box.width * options.density),
-  )
-  const formula = { png, columns: box.columns, rows: box.rows }
-  cache.set(key, formula)
-  if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value!)
-  return formula
+  return renderSvg(`tex:${tex}`, () => texToSvg(tex, true), options)
 }

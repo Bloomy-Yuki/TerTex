@@ -8,10 +8,14 @@ import type {
   CliRenderer,
   ImageRenderableOptions,
   MarkdownCodeBlockRenderer,
+  Renderable,
   RenderContext,
   Selection,
 } from "@opentui/core"
-import { renderFormula, TexError, type CellSize } from "./render"
+import { renderFormula, renderSvg, TexError, type CellSize, type Formula } from "./render"
+import { buildDocument, isTikz, type TikzEngine, type TikzResult } from "./tikz"
+
+export { mix } from "./render"
 
 /**
  * The parts of OpenTUI that TerTex uses at runtime. They must be OpenCode's own copy, which OpenCode gives the
@@ -19,7 +23,10 @@ import { renderFormula, TexError, type CellSize } from "./render"
  * numbers its renderables separately, so OpenCode's mouse hit test took a formula for one of its own boxes: clicks
  * on a formula went to that box and a formula could not start a selection.
  */
-export type OpenTUI = Pick<typeof Core, "ImageRenderable" | "resolveImageRenderProtocol">
+export type OpenTUI = Pick<
+  typeof Core,
+  "BoxRenderable" | "ImageRenderable" | "TextRenderable" | "resolveImageRenderProtocol"
+>
 
 export type Protocol = "auto" | "kitty" | "sixel"
 
@@ -30,6 +37,12 @@ export type BlockOptions = {
   background: () => string | undefined
   /** Background as `#rrggbb` for a formula inside the mouse selection; undefined draws no highlight. */
   highlight: () => string | undefined
+  /** The colour TikZ's white stands for, as `#rrggbb`: the theme's background, or a guess from its mode. */
+  paper?: () => string
+  /** Colour of the line that reports a TikZ error, as `#rrggbb`. */
+  errorColor?: () => string
+  /** Compiles ```tikz blocks; undefined leaves them as source. */
+  tikz?: TikzEngine
   scale: number
   protocol: Protocol
 }
@@ -52,18 +65,14 @@ export function graphicsAvailable(core: OpenTUI, renderer: CliRenderer, protocol
   return core.resolveImageRenderProtocol(protocol, renderer.capabilities, renderer.resolution !== null) !== "blocks"
 }
 
-/** `amount` of `#rrggbb` colour `a` over `b`. */
-export function mix(a: string, b: string, amount: number): string {
-  const channels = (color: string) => [1, 3, 5].map((i) => Number.parseInt(color.slice(i, i + 2), 16))
-  const [x, y] = [channels(a), channels(b)]
-  return `#${x
-    .map((value, i) => Math.round(value * amount + y[i]! * (1 - amount)))
-    .map((value) => value.toString(16).padStart(2, "0"))
-    .join("")}`
-}
-
 type Point = { x: number; y: number }
 type Box = { x: number; y: number; width: number; height: number }
+
+/** The selection's anchor and focus in reading order. */
+function ordered(anchor: Point, focus: Point): [Point, Point] {
+  const forward = anchor.y < focus.y || (anchor.y === focus.y && anchor.x <= focus.x)
+  return forward ? [anchor, focus] : [focus, anchor]
+}
 
 /**
  * Whether a mouse selection from `anchor` to `focus` reaches any cell of `box`. Selections run in reading order like
@@ -71,8 +80,7 @@ type Box = { x: number; y: number; width: number; height: number }
  */
 export function selectionTouches(anchor: Point, focus: Point, box: Box): boolean {
   if (box.width <= 0 || box.height <= 0) return false
-  const forward = anchor.y < focus.y || (anchor.y === focus.y && anchor.x <= focus.x)
-  const [start, end] = forward ? [anchor, focus] : [focus, anchor]
+  const [start, end] = ordered(anchor, focus)
   const top = Math.max(box.y, start.y)
   const bottom = Math.min(box.y + box.height - 1, end.y)
   const right = box.x + box.width - 1
@@ -93,9 +101,27 @@ function stripComment(line: string): string {
   return line
 }
 
+/** Joins `lines` into at most `limit` lines, dropping comments and blank lines first. */
+function fold(lines: string[], limit: number): string[] {
+  const body = lines.map(stripComment).filter((line) => line.trim() !== "")
+  if (body.length <= limit) return body
+  const size = Math.ceil(body.length / limit)
+  const folded: string[] = []
+  for (let i = 0; i < body.length; i += size) {
+    folded.push(
+      body
+        .slice(i, i + size)
+        .map((line, j) => (j === 0 ? line : line.trim()))
+        .join(" "),
+    )
+  }
+  return folded
+}
+
 /**
  * The TeX as `$$…$$` display math in at most `rows` lines. OpenTUI assembles copied text by screen row, so a formula
- * must not return more lines than its image is tall, or its extra lines would merge with the rows below it.
+ * must not return more lines than its image is tall when the selection goes on below it, or its extra lines would
+ * merge with the rows below. `rows` is `Infinity` when nothing below the image is selected.
  */
 export function copyText(tex: string, rows: number): string {
   const lines = tex.split("\n").map((line) => line.trimEnd()).filter((line) => line.trim() !== "")
@@ -103,46 +129,47 @@ export function copyText(tex: string, rows: number): string {
   const limit = Math.max(1, Math.floor(rows))
   if (lines.length + 2 <= limit) return ["$$", ...lines, "$$"].join("\n")
   // Too tall for the delimiters on lines of their own: put them beside the TeX and fold lines together if needed.
-  let body = lines.map(stripComment).filter((line) => line.trim() !== "")
-  if (body.length > limit) {
-    const size = Math.ceil(body.length / limit)
-    const folded: string[] = []
-    for (let i = 0; i < body.length; i += size) {
-      folded.push(
-        body
-          .slice(i, i + size)
-          .map((line, j) => (j === 0 ? line : line.trim()))
-          .join(" "),
-      )
-    }
-    body = folded
-  }
+  const body = fold(lines, limit)
+  if (body.length === 0) return ""
   body[0] = `$$ ${body[0]!.trimStart()}`
   body[body.length - 1] = `${body[body.length - 1]} $$`
   return body.join("\n")
 }
 
+/**
+ * A code block's source as a ```` ```lang ```` fence in at most `rows` lines (see `copyText`). Without room for the
+ * fence lines it is the source alone, folded if needed.
+ */
+export function copyFence(lang: string, source: string, rows: number): string {
+  const lines = source.replace(/\s+$/, "").split("\n")
+  const limit = Math.max(1, Math.floor(rows))
+  if (lines.length + 2 <= limit) return [`\`\`\`${lang}`, ...lines, "```"].join("\n")
+  return fold(lines, limit).join("\n")
+}
+
 export type FormulaImageOptions = ImageRenderableOptions & {
-  /** The formula's TeX, without delimiters. */
-  tex: string
+  /** The text to copy, in at most `rows` lines (`Infinity` when the selection ends inside the image). */
+  copy: (rows: number) => string
   /** Called when the formula enters or leaves the mouse selection. */
   onSelect?: (selected: boolean) => void
 }
 
 function defineFormulaImage(Base: typeof Core.ImageRenderable) {
   /**
-   * A typeset formula. It takes part in mouse selection as a whole and copies as its TeX, so dragging across it, or
-   * double-clicking it, puts `$$…$$` source on the clipboard instead of nothing.
+   * A typeset formula or picture. It takes part in mouse selection as a whole and copies as its source, so dragging
+   * across it, or double-clicking it, puts `$$…$$` or the TikZ fence on the clipboard instead of nothing.
    */
   return class FormulaImage extends Base {
-    readonly tex: string
     #selected = false
+    /** Where the selection ends, in reading order, while the image is in it. */
+    #end: Point | undefined
+    readonly #copy: (rows: number) => string
     readonly #onSelect?: (selected: boolean) => void
 
     constructor(ctx: RenderContext, options: FormulaImageOptions) {
-      const { tex, onSelect, ...image } = options
+      const { copy, onSelect, ...image } = options
       super(ctx, image)
-      this.tex = tex
+      this.#copy = copy
       this.#onSelect = onSelect
       this.selectable = true
     }
@@ -160,6 +187,7 @@ function defineFormulaImage(Base: typeof Core.ImageRenderable) {
           width: this.width,
           height: this.height,
         })
+      this.#end = selected && selection ? ordered(selection.anchor, selection.focus)[1] : undefined
       if (selected !== this.#selected) {
         this.#selected = selected
         this.#onSelect?.(selected)
@@ -173,7 +201,10 @@ function defineFormulaImage(Base: typeof Core.ImageRenderable) {
     }
 
     override getSelectedText(): string {
-      return this.#selected ? copyText(this.tex, this.height) : ""
+      if (!this.#selected) return ""
+      // A selection that ends inside the image selects nothing below it, so the full source fits.
+      const inside = this.#end !== undefined && this.#end.y < this.y + this.height
+      return this.#copy(inside ? Infinity : this.height)
     }
   }
 }
@@ -199,31 +230,21 @@ export function createMathBlockRenderer(
   options: BlockOptions,
 ): MarkdownCodeBlockRenderer {
   const FormulaImage = formulaImageClass(core)
-  return (block, node) => {
-    // `session.markdown: source` shows every Markdown marker; show the TeX too.
-    if (!node.conceal) return node.defaultRender()
-    // Typeset once the closing delimiter arrives; until then the source streams in as usual.
-    if (!block.closed) return node.defaultRender()
+
+  /**
+   * An image from `draw`, which rasterises on a given background (none for transparent Kitty images). A selected
+   * image is redrawn on the highlight; it has the same cells, since only the background changes.
+   */
+  const image = (draw: (background?: string) => Formula, copy: (rows: number) => string): FormulaImage => {
     const sixel =
       core.resolveImageRenderProtocol(options.protocol, renderer.capabilities, renderer.resolution !== null) === "sixel"
-    const base = {
-      color: options.color(),
-      scale: options.scale,
-      ...cellSize(renderer),
-    }
-    let formula
-    try {
-      formula = renderFormula(block.text, { ...base, ...(sixel ? { background: options.background() } : {}) })
-    } catch (error) {
-      if (!(error instanceof TexError)) console.error("[tertex]", error)
-      return node.defaultRender()
-    }
-    const plain = formula.png
-    const image: FormulaImage = new FormulaImage(renderer, {
-      tex: block.text,
+    const first = draw(sixel ? options.background() : undefined)
+    const plain = first.png
+    const result: FormulaImage = new FormulaImage(renderer, {
+      copy,
       source: plain,
-      width: formula.columns,
-      height: formula.rows,
+      width: first.columns,
+      height: first.rows,
       maxWidth: "100%",
       flexShrink: 0,
       marginTop: 1,
@@ -232,17 +253,100 @@ export function createMathBlockRenderer(
       onSelect(selected) {
         const highlight = selected ? options.highlight() : undefined
         if (!highlight) {
-          if (image.source !== plain) image.source = plain
+          if (result.source !== plain) result.source = plain
           return
         }
         try {
-          // Same TeX and cell size, so the same number of cells: only the background changes.
-          image.source = renderFormula(block.text, { ...base, background: highlight }).png
+          result.source = draw(highlight).png
         } catch (error) {
           console.error("[tertex]", error)
         }
       },
     })
-    return image
+    return result
+  }
+
+  const base = () => ({ color: options.color(), scale: options.scale, ...cellSize(renderer) })
+  const withBackground = (background?: string) => (background ? { background } : {})
+
+  /**
+   * A TikZ block. A compiled picture shows at once. Otherwise the source shows inside a box while TeX runs in the
+   * background, and the picture (or the first TeX error, under the source) joins the box when it is done. OpenTUI's
+   * Markdown keeps a custom renderable that holds the block's default one, so the source can stay in the box.
+   */
+  const tikz = (engine: TikzEngine, lang: string, source: string, defaultRender: () => Renderable | null) => {
+    const document = buildDocument(source)
+    const picture = (result: Extract<TikzResult, { svg: unknown }>) => {
+      const look = base()
+      const paper = options.paper?.()
+      return image(
+        (background) =>
+          renderSvg(`tikz:${document}`, () => result.svg, {
+            ...look,
+            ...(paper ? { paper } : {}),
+            ...withBackground(background),
+          }),
+        (rows) => copyFence(lang, source, rows),
+      )
+    }
+    const known = engine.lookup(document)
+    if (known && "svg" in known) return picture(known)
+
+    const box = new core.BoxRenderable(renderer, { width: "100%", flexDirection: "column", flexShrink: 0 })
+    const fallback = defaultRender()
+    if (fallback) box.add(fallback)
+    const finish = (result: TikzResult) => {
+      if (box.isDestroyed) return
+      if ("svg" in result) {
+        let shown: FormulaImage
+        try {
+          shown = picture(result)
+        } catch (error) {
+          finish({ error: error instanceof Error ? error.message : String(error) })
+          return
+        }
+        if (fallback) {
+          // Hidden renderables still take part in selection; the picture copies the source on its own.
+          fallback.visible = false
+          fallback.selectable = false
+        }
+        box.add(shown)
+        return
+      }
+      box.add(
+        new core.TextRenderable(renderer, {
+          content: `TikZ: ${result.error}`,
+          fg: options.errorColor?.() ?? "#e06c75",
+          wrapMode: "word",
+          flexShrink: 0,
+        }),
+      )
+    }
+    if (known) finish(known)
+    else engine.compile(document).then(finish, (error) => finish({ error: String(error) }))
+    return box
+  }
+
+  return (block, node) => {
+    // `session.markdown: source` shows every Markdown marker; show the TeX too.
+    if (!node.conceal) return node.defaultRender()
+    // Typeset once the closing delimiter arrives; until then the source streams in as usual.
+    if (!block.closed) return node.defaultRender()
+
+    if (isTikz(block.lang, block.text)) {
+      if (!options.tikz) return node.defaultRender()
+      return tikz(options.tikz, block.lang || "tikz", block.text, node.defaultRender)
+    }
+
+    const look = base()
+    try {
+      return image(
+        (background) => renderFormula(block.text, { ...look, ...withBackground(background) }),
+        (rows) => copyText(block.text, rows),
+      )
+    } catch (error) {
+      if (!(error instanceof TexError)) console.error("[tertex]", error)
+      return node.defaultRender()
+    }
   }
 }

@@ -1,24 +1,31 @@
 /**
  * TUI part: draws display math (`$$…$$`, `\[…\]`, and ```math / ```latex / ```tex fences) as MathJax-typeset images
- * through the Kitty graphics protocol or Sixel. Inline `$…$` keeps OpenCode's built-in Unicode renderer.
+ * and ```tikz pictures as images compiled by the user's TeX, through the Kitty graphics protocol or Sixel. Inline
+ * `$…$` keeps OpenCode's built-in Unicode renderer.
  */
 import { Plugin } from "@opencode/plugin/tui"
 import {
+  BoxRenderable,
   CliRenderEvents,
   ImageRenderable,
   parseColor,
   resolveImageRenderProtocol,
+  TextRenderable,
   type ColorInput,
   type TerminalColors,
 } from "@opentui/core"
 import { cellSize, createMathBlockRenderer, graphicsAvailable, mix, type OpenTUI, type Protocol } from "./block"
 import { initRasterizer } from "./render"
+import { createTikzEngine, findTex, sandboxAvailable } from "./tikz"
 
 /** OpenCode's OpenTUI, which it gives this entry file only; `block.ts` must build on these classes. */
-const core: OpenTUI = { ImageRenderable, resolveImageRenderProtocol }
+const core: OpenTUI = { BoxRenderable, ImageRenderable, TextRenderable, resolveImageRenderProtocol }
 
-/** Languages whose blocks TerTex draws. Display math arrives as `math`; OpenCode files ```tex fences under `latex`. */
-const LANGUAGES = ["math", "latex"]
+/**
+ * Languages whose blocks TerTex draws. Display math arrives as `math`; OpenCode files ```tex fences under `latex`;
+ * TikZ comes as `tikz`, or as a `latex` fence holding a picture.
+ */
+const LANGUAGES = ["math", "latex", "tikz"]
 
 export default Plugin.define({
   id: "tertex.tui",
@@ -45,13 +52,21 @@ export default Plugin.define({
       })
       .catch(() => {})
 
+    const tikz = options.tikz
+      ? createTikzEngine({ texbin: options.texbin, unsandboxed: options.tikz === "unsandboxed" })
+      : undefined
+
     const color = () => hex(context.theme.text.base, palette) ?? "#d0d0d0"
     const background = () => hex(context.theme.background.base, palette, "background")
+    const paper = () => background() ?? (context.themeMode === "light" ? "#ffffff" : "#000000")
     const render = createMathBlockRenderer(core, renderer, {
       color,
       background,
       // A selected formula sits on a tint of the text colour, like selected text.
-      highlight: () => mix(color(), background() ?? (context.themeMode === "light" ? "#ffffff" : "#000000"), 0.3),
+      highlight: () => mix(color(), paper(), 0.3),
+      paper,
+      errorColor: () => hex(context.theme.text.feedback?.error ?? "#e06c75", palette) ?? "#e06c75",
+      tikz,
       scale: options.scale,
       protocol: options.protocol,
     })
@@ -95,11 +110,20 @@ export default Plugin.define({
               renderer.resolution !== null,
             )
             const terminal = renderer.capabilities?.terminal.name || "unknown terminal"
+            const tikzStatus = tikz
+              ? `TikZ via ${tikz.tools.latex.replace(/[/\\][^/\\]*$/, "")}${tikz.sandboxed ? ", sandboxed" : ", NOT sandboxed"}.`
+              : !options.tikz
+                ? "TikZ off."
+                : !findTex(options.texbin)
+                  ? "TikZ off: latex and dvisvgm not found (set the texbin option)."
+                  : !sandboxAvailable()
+                    ? 'TikZ off: no sandbox for TeX on this system (the tikz option "unsandboxed" allows it).'
+                    : "TikZ off."
             context.ui.toast.show({
               title: "TerTex",
               message:
                 registrations.length > 0
-                  ? `Typesetting display math via ${protocol} in ${terminal}. Cell ${cell.width.toFixed(1)}×${cell.height.toFixed(1)} px${density > 1 ? " (estimated)" : ""}, scale ${options.scale}.`
+                  ? `Typesetting display math via ${protocol} in ${terminal}. Cell ${cell.width.toFixed(1)}×${cell.height.toFixed(1)} px${density > 1 ? " (estimated)" : ""}, scale ${options.scale}. ${tikzStatus}`
                   : `Off: ${terminal} reports no Kitty graphics or Sixel, so OpenCode's Unicode math is used.`,
               variant: registrations.length > 0 ? "success" : "warning",
               duration: 6000,
@@ -121,7 +145,9 @@ export default Plugin.define({
 function readOptions(raw: Readonly<Record<string, unknown>>) {
   const scale = typeof raw.scale === "number" && raw.scale > 0 && raw.scale <= 4 ? raw.scale : 1
   const protocol: Protocol = raw.protocol === "kitty" || raw.protocol === "sixel" ? raw.protocol : "auto"
-  return { scale, protocol, always: raw.always === true }
+  const texbin = typeof raw.texbin === "string" && raw.texbin.trim() ? raw.texbin.trim() : undefined
+  const tikz: "auto" | "unsandboxed" | false = raw.tikz === false ? false : raw.tikz === "unsandboxed" ? "unsandboxed" : "auto"
+  return { scale, protocol, always: raw.always === true, tikz, texbin }
 }
 
 /**

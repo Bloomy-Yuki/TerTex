@@ -5,11 +5,14 @@ import {
   CodeRenderable,
   ImageRenderable,
   MarkdownRenderable,
+  TextRenderable,
   SyntaxStyle,
   createMarkdownCodeBlockRenderer,
   type Renderable,
 } from "@opentui/core"
 import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } from "@opentui/core/testing"
+import type { TikzEngine, TikzResult } from "../src/tikz"
+import { tikzSvg } from "../src/tikz"
 import {
   copyText,
   createMathBlockRenderer,
@@ -40,6 +43,7 @@ async function show(
   content: string,
   capabilities: Parameters<typeof setRendererCapabilities>[1],
   resolution?: { width: number; height: number },
+  extra: Partial<Parameters<typeof createMathBlockRenderer>[2]> = {},
 ) {
   setup = await createTestRenderer({ width: 80, height: 30 })
   const { renderer } = setup
@@ -56,12 +60,13 @@ async function show(
     highlight: () => "#404040",
     scale: 1,
     protocol: "auto",
+    ...extra,
   })
   const markdown = new MarkdownRenderable(renderer, {
     content,
     syntaxStyle: SyntaxStyle.fromStyles({ default: {} }, renderer.nativeScene),
     extensions: ["math"],
-    renderBlock: createMarkdownCodeBlockRenderer({ math, latex: math }),
+    renderBlock: createMarkdownCodeBlockRenderer({ math, latex: math, tikz: math }),
     width: "100%",
   })
   renderer.root.add(markdown)
@@ -209,6 +214,89 @@ describe("copying", () => {
     const { renderer, markdown, setup } = await show("$$\nE = mc^2\n$$\n", { kitty_graphics: true })
     const [image] = find(markdown, formulaImageClass(core))
     await setup.mockMouse.doubleClick(image!.x + 1, image!.y)
-    expect(renderer.getSelection()?.getSelectedText()).toContain("E = mc^2")
+    // The selection ends inside the image, so nothing below it can collide: the full source, delimiters on their own lines.
+    expect(renderer.getSelection()?.getSelectedText()).toBe("$$\nE = mc^2\n$$")
+  })
+})
+
+/** dvisvgm-style output: single quotes, a viewBox in big points, black and white fills, one red stroke. */
+const DVISVGM = `<?xml version='1.0' encoding='UTF-8'?>
+<svg version='1.1' xmlns='http://www.w3.org/2000/svg' width='99.626pt' height='49.813pt' viewBox='-10 -40 99.626 49.813'>
+<g id='page1'><g fill='#000' stroke='#000'><path d='M0 0H50' fill='none'/></g>
+<g fill='#fff'><path d='M0 0H10V-10H0Z'/></g><g stroke='#f00'><path d='M0 0L20-20' fill='none'/></g></g></svg>`
+
+/** A TikZ engine that answers from a fixed result, after the test releases it. */
+function stubEngine(result: () => TikzResult) {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  const engine: TikzEngine = {
+    tools: { latex: "/bin/latex", dvisvgm: "/bin/dvisvgm" },
+    sandboxed: true,
+    lookup: () => undefined,
+    compile: async () => {
+      await gate
+      return result()
+    },
+  }
+  return { engine, release }
+}
+
+describe("tikz blocks", () => {
+  const source = "```tikz\n\\begin{tikzpicture}\n\\draw (0,0) -- (1,1);\n\\end{tikzpicture}\n```\n"
+
+  test("show their source while compiling, then the picture", async () => {
+    const { engine, release } = stubEngine(() => ({ svg: tikzSvg(DVISVGM) }))
+    const { markdown, setup } = await show(source, { kitty_graphics: true }, undefined, { tikz: engine, paper: () => "#101010" })
+    const FormulaImage = formulaImageClass(core)
+    const [code] = find(markdown, CodeRenderable)
+    expect(code).toBeDefined()
+    expect(code!.visible).toBe(true)
+    expect(find(markdown, FormulaImage)).toHaveLength(0)
+
+    release()
+    await setup.waitFor(() => find(markdown, FormulaImage).length === 1)
+    await setup.renderOnce()
+    const [image] = find(markdown, FormulaImage)
+    expect(image!.width).toBeGreaterThan(5)
+    expect(code!.visible).toBe(false)
+    // Copies as the fence.
+    await setup.mockMouse.doubleClick(image!.x + 1, image!.y)
+    expect(setup.renderer.getSelection()?.getSelectedText()).toBe(
+      "```tikz\n\\begin{tikzpicture}\n\\draw (0,0) -- (1,1);\n\\end{tikzpicture}\n```",
+    )
+  })
+
+  test("show the first TeX error under the source", async () => {
+    const { engine, release } = stubEngine(() => ({ error: "Undefined control sequence. (at \\foo)" }))
+    const { markdown, setup } = await show(source, { kitty_graphics: true }, undefined, {
+      tikz: engine,
+      errorColor: () => "#ff0000",
+    })
+    release()
+    await setup.waitFor(() => find(markdown, TextRenderable).some((text) => text.plainText.startsWith("TikZ:")))
+    const error = find(markdown, TextRenderable).find((text) => text.plainText.startsWith("TikZ:"))
+    expect(error!.plainText).toBe("TikZ: Undefined control sequence. (at \\foo)")
+    expect(find(markdown, CodeRenderable)[0]!.visible).toBe(true)
+  })
+
+  test("a compiled picture shows at once", async () => {
+    const engine: TikzEngine = {
+      tools: { latex: "/bin/latex", dvisvgm: "/bin/dvisvgm" },
+      sandboxed: true,
+      lookup: () => ({ svg: tikzSvg(DVISVGM) }),
+      compile: () => Promise.reject(new Error("not called")),
+    }
+    const { markdown } = await show(source, { kitty_graphics: true }, undefined, { tikz: engine })
+    expect(find(markdown, formulaImageClass(core))).toHaveLength(1)
+    expect(find(markdown, CodeRenderable)).toHaveLength(0)
+  })
+
+  test("stay source without TeX, and a latex fence with a picture is TikZ, not math", async () => {
+    const { markdown } = await show(source, { kitty_graphics: true })
+    expect(find(markdown, formulaImageClass(core))).toHaveLength(0)
+    expect(find(markdown, CodeRenderable)).toHaveLength(1)
+    await setup?.dispose()
+    const latex = await show("```latex\n\\begin{tikzcd} A \\arrow[r] & B \\end{tikzcd}\n```\n", { kitty_graphics: true })
+    expect(find(latex.markdown, formulaImageClass(core))).toHaveLength(0)
   })
 })
