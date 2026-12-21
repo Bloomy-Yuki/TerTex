@@ -65,6 +65,30 @@ export function graphicsAvailable(core: OpenTUI, renderer: CliRenderer, protocol
   return core.resolveImageRenderProtocol(protocol, renderer.capabilities, renderer.resolution !== null) !== "blocks"
 }
 
+/**
+ * Whether the terminal can show images: `"yes"`; `"pending"` when it could once its pixel size is known (Sixel needs
+ * it, Kitty graphics doesn't); `"no"`. OpenTUI forgets the pixel size on every resize and asks the terminal again,
+ * so a Sixel terminal is `"pending"` for a moment after each resize.
+ */
+export function imageSupport(core: OpenTUI, renderer: CliRenderer, protocol: Protocol): "yes" | "pending" | "no" {
+  if (graphicsAvailable(core, renderer, protocol)) return "yes"
+  return core.resolveImageRenderProtocol(protocol, renderer.capabilities, true) !== "blocks" ? "pending" : "no"
+}
+
+/**
+ * What to do with TerTex's renderers given the terminal's image support. A pending pixel size keeps what is there
+ * (unregistering would turn every formula back into Unicode and every picture into source) and, when nothing is
+ * registered yet, asks to check again later.
+ */
+export function registrationStep(
+  support: "yes" | "pending" | "no",
+  registered: boolean,
+): "register" | "unregister" | "recheck" | "keep" {
+  if (support === "yes") return registered ? "keep" : "register"
+  if (support === "no") return registered ? "unregister" : "keep"
+  return registered ? "keep" : "recheck"
+}
+
 type Point = { x: number; y: number }
 type Box = { x: number; y: number; width: number; height: number }
 

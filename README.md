@@ -145,7 +145,8 @@ model is told about them. `/tertex` shows the scale the terminal part is using, 
 - **TUI part** (`src/tui.ts`, `src/block.ts`): registers Markdown code-block renderers for `math` (where OpenTUI files
   `$$` and `\[` blocks), `latex` and `tikz`. These replace OpenCode's built-in Unicode renderer for those blocks. TerTex
   registers them only while `resolveImageRenderProtocol` reports Kitty or Sixel, and re-checks when the terminal's
-  capabilities change.
+  capabilities change. Sixel also needs the terminal's pixel size, which OpenTUI forgets on every resize and asks for
+  again; TerTex keeps its renderers through that gap instead of falling back to Unicode.
 - **Rendering** (`src/render.ts`): [MathJax 3](https://www.mathjax.org) (`mathjax-full`, all TeX packages) produces
   an SVG. [resvg](https://github.com/linebender/resvg) (WebAssembly) rasterises it to a PNG covering whole terminal
   cells. OpenTUI's `ImageRenderable` then sends the PNG. Results are cached.

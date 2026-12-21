@@ -14,7 +14,15 @@ import {
   type ColorInput,
   type TerminalColors,
 } from "@opentui/core"
-import { cellSize, createMathBlockRenderer, graphicsAvailable, mix, type OpenTUI, type Protocol } from "./block"
+import {
+  cellSize,
+  createMathBlockRenderer,
+  imageSupport,
+  mix,
+  registrationStep,
+  type OpenTUI,
+  type Protocol,
+} from "./block"
 import { initRasterizer } from "./render"
 import { createTikzEngine, findTex, sandboxAvailable } from "./tikz"
 
@@ -73,20 +81,43 @@ export default Plugin.define({
 
     // Images need Kitty graphics or Sixel. Elsewhere OpenTUI would draw quadrant blocks, which make formulas
     // unreadable, so TerTex steps aside and OpenCode's Unicode renderer takes over again.
+    //
+    // Sixel also needs the terminal's pixel size, which OpenTUI forgets on every resize and asks for again. That gap
+    // must not unregister TerTex: every formula would fall back to Unicode and every picture to its source, and the
+    // answer comes without an event to register again on. So while the pixel size is pending, TerTex keeps what it
+    // has and, if not registered yet, checks again shortly.
     let registrations: Array<() => void> = []
-    const sync = () => {
-      const on = options.always || graphicsAvailable(core, renderer, options.protocol)
-      if (on && registrations.length === 0) {
-        for (const language of LANGUAGES) {
-          try {
-            registrations.push(context.markdown.registerCodeBlockRenderer(language, render))
-          } catch (error) {
-            console.error("[tertex]", error)
-          }
+    let recheck: ReturnType<typeof setTimeout> | undefined
+    let rechecks = 0
+    const register = () => {
+      for (const language of LANGUAGES) {
+        try {
+          registrations.push(context.markdown.registerCodeBlockRenderer(language, render))
+        } catch (error) {
+          console.error("[tertex]", error)
         }
-      } else if (!on && registrations.length > 0) {
-        for (const unregister of registrations) unregister()
-        registrations = []
+      }
+    }
+    const sync = () => {
+      const support = options.always ? "yes" : imageSupport(core, renderer, options.protocol)
+      if (support !== "pending") rechecks = 0
+      switch (registrationStep(support, registrations.length > 0)) {
+        case "register":
+          register()
+          break
+        case "unregister":
+          for (const unregister of registrations) unregister()
+          registrations = []
+          break
+        case "recheck":
+          // The pixel size usually arrives within a few frames; give up after 5 s.
+          if (recheck || rechecks >= 50) break
+          rechecks++
+          recheck = setTimeout(() => {
+            recheck = undefined
+            sync()
+          }, 100)
+          break
       }
     }
     sync()
@@ -134,6 +165,7 @@ export default Plugin.define({
     }))
 
     return () => {
+      if (recheck) clearTimeout(recheck)
       renderer.off(CliRenderEvents.CAPABILITIES, sync)
       renderer.off(CliRenderEvents.RESIZE, sync)
       for (const unregister of registrations) unregister()

@@ -18,6 +18,8 @@ import {
   createMathBlockRenderer,
   formulaImageClass,
   graphicsAvailable,
+  imageSupport,
+  registrationStep,
   mix,
   selectionTouches,
 } from "../src/block"
@@ -298,5 +300,39 @@ describe("tikz blocks", () => {
     await setup?.dispose()
     const latex = await show("```latex\n\\begin{tikzcd} A \\arrow[r] & B \\end{tikzcd}\n```\n", { kitty_graphics: true })
     expect(find(latex.markdown, formulaImageClass(core))).toHaveLength(0)
+  })
+})
+
+describe("registration", () => {
+  test("image support is yes, pending until the pixel size is known (Sixel), or no", async () => {
+    setup = await createTestRenderer({ width: 80, height: 30 })
+    const { renderer } = setup
+    setRendererCapabilities(renderer, { kitty_graphics: true, sixel: false })
+    expect(imageSupport(core, renderer, "auto")).toBe("yes")
+    setRendererCapabilities(renderer, { kitty_graphics: false, sixel: true })
+    expect(imageSupport(core, renderer, "auto")).toBe("pending")
+    ;(renderer as unknown as { _resolution: unknown })._resolution = { width: 800, height: 600 }
+    expect(imageSupport(core, renderer, "auto")).toBe("yes")
+    setRendererCapabilities(renderer, { kitty_graphics: false, sixel: false })
+    expect(imageSupport(core, renderer, "auto")).toBe("no")
+  })
+
+  test("a resize makes a Sixel terminal pending again, and that keeps TerTex registered", async () => {
+    const { renderer, setup: current } = await show("$$\nx^2\n$$\n", { sixel: true }, { width: 800, height: 600 })
+    expect(imageSupport(core, renderer, "auto")).toBe("yes")
+    current.resize(60, 30)
+    // OpenTUI forgets the pixel size on resize and asks the terminal again.
+    expect(renderer.resolution).toBeNull()
+    expect(imageSupport(core, renderer, "auto")).toBe("pending")
+    expect(registrationStep("pending", true)).toBe("keep")
+  })
+
+  test("steps", () => {
+    expect(registrationStep("yes", false)).toBe("register")
+    expect(registrationStep("yes", true)).toBe("keep")
+    expect(registrationStep("no", true)).toBe("unregister")
+    expect(registrationStep("no", false)).toBe("keep")
+    expect(registrationStep("pending", false)).toBe("recheck")
+    expect(registrationStep("pending", true)).toBe("keep")
   })
 })
